@@ -1,0 +1,49 @@
+name: 1 · 🔎 Validação
+
+on:
+  pull_request:
+  push:
+    branches: [homolog, main]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Build, testes e cobertura
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validar workflows
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.7 -shellcheck= -pyflakes=
+      # Enquanto a funcao nao existe, so os workflows sao validados.
+      - name: Procurar código Go
+        id: codigo
+        run: |
+          if [[ -n "$(git ls-files '*.go')" ]]; then
+            echo 'existe=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::Ainda não há código Go; build e testes foram ignorados.'
+          fi
+      - uses: actions/setup-go@v6
+        if: steps.codigo.outputs.existe == 'true'
+        with:
+          go-version-file: go.mod
+      - name: Conferir formatação
+        if: steps.codigo.outputs.existe == 'true'
+        run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+      - run: go vet ./...
+        if: steps.codigo.outputs.existe == 'true'
+      - name: Compilar para a Lambda
+        if: steps.codigo.outputs.existe == 'true'
+        run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./...
+      - name: Testar com cobertura mínima de 80%
+        if: steps.codigo.outputs.existe == 'true'
+        run: |
+          go test -race -coverpkg=./internal/... -coverprofile=coverage.out ./...
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ { sub("%", "", $3); print $3 }')
+          echo "Cobertura: $total%"
+          awk -v total="$total" 'BEGIN { exit !(total >= 80) }' || { echo '::error::Cobertura abaixo de 80%.'; exit 1; }
